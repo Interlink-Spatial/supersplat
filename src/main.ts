@@ -8,6 +8,7 @@ import { registerEditorEvents } from './editor';
 import { Events } from './events';
 import { initFileHandler } from './file-handler';
 import { registerIframeApi } from './iframe-api';
+import { registerInterlinkIntegration } from './interlink-integration';
 import { registerPlySequenceEvents } from './ply-sequence';
 import { registerPublishEvents } from './publish';
 import { registerRenderEvents } from './render';
@@ -101,6 +102,7 @@ const main = async () => {
     registerPlySequenceEvents(events);
     registerPublishEvents(events);
     registerIframeApi(events);
+    registerInterlinkIntegration(events);
 
     // initialize shortcuts
     const shortcutManager = new ShortcutManager(events);

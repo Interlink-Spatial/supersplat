@@ -10,13 +10,15 @@
         <meta name="description" content="SuperSplat is an advanced browser-based editor for manipulating and optimizing 3D Gaussian Splats. It is open source and engine agnostic." />
         <meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0" />
 
-        <!-- Service worker -->
+        <!-- Service worker disabled for Interlink embed: we always serve the latest bundle from the sidecar. -->
         <script>
+            // Best-effort unregister any previously-installed SuperSplat SW + drop its caches.
             const sw = navigator.serviceWorker;
             if (sw) {
-                sw.register('./sw.js')
-                    .then(reg => console.log('service worker registered', reg))
-                    .catch(err => console.log('failed to register service worker', err));
+                sw.getRegistrations().then(regs => regs.forEach(r => r.unregister()));
+                if (window.caches) {
+                    caches.keys().then(keys => keys.filter(k => k.startsWith('superSplat')).forEach(k => caches.delete(k)));
+                }
             }
         </script>
     </head>
