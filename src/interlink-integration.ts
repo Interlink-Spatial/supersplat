@@ -7,18 +7,13 @@
 //   ?publish=<signed-laravel-url>    -> POST self-contained viewer HTML
 //   ?beacon=<embed-app-origin>       -> beacon used for the published viewer HTML
 //
-// Listens for postMessage({type: 'interlink:save' | 'interlink:publish'}) from
-// the parent (Filament panel), runs the export through SuperSplat's existing
-// `scene.write` pipeline, captures bytes into a Buffer-backed writer, and POSTs
-// them via the sidecar to Laravel for storage. Laravel is the single writer to
-// the configured Storage::disk() — local or s3 — so this works for both.
+// Overwrites the editor's `doc.save`, `scene.import`, and
+// `show.publishSettingsDialog` event handlers so the File menu items route
+// uploads through Laravel via the Node sidecar rather than the browser's
+// local-file APIs.
 
 import { Events } from './events';
 import { defaultPostEffectSettings } from './splat-serialize';
-
-type ParentMessage =
-    | { type: 'interlink:save' }
-    | { type: 'interlink:publish' };
 
 interface InterlinkConfig {
     splatId: string;
@@ -98,6 +93,43 @@ const postUpload = async (sidecarOrigin: string, endpoint: 'save' | 'publish', t
     return response.json();
 };
 
+// Open a native file picker limited to splat formats. Returns null if the
+// user cancels.
+const pickSourceFile = async (): Promise<File | null> => {
+    const accept = '.ply,.splat,.sog,.lcc';
+
+    if (typeof (window as any).showOpenFilePicker === 'function') {
+        try {
+            const [handle] = await (window as any).showOpenFilePicker({
+                multiple: false,
+                excludeAcceptAllOption: false,
+                types: [{
+                    description: 'Gaussian Splat source',
+                    accept: { 'application/octet-stream': ['.ply', '.splat', '.sog', '.lcc'] }
+                }]
+            });
+            return await handle.getFile();
+        } catch (err) {
+            if ((err as { name?: string })?.name === 'AbortError') return null;
+            throw err;
+        }
+    }
+
+    return new Promise<File | null>((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = accept;
+        input.style.display = 'none';
+        input.onchange = () => {
+            const file = input.files?.[0] ?? null;
+            input.remove();
+            resolve(file);
+        };
+        document.body.appendChild(input);
+        input.click();
+    });
+};
+
 const registerInterlinkIntegration = (events: Events) => {
     const config = readConfig();
     if (!config) {
@@ -134,17 +166,14 @@ const registerInterlinkIntegration = (events: Events) => {
     };
 
     const doPublish = async () => {
-        console.log('[interlink] doPublish() called', { hasUrl: !!config.publishUrl });
         if (!config.publishUrl) {
             notifyParent({ type: 'interlink:publish-error', payload: { reason: 'no publish url' } });
             return;
         }
 
         const splats = (events.invoke('scene.splats') as unknown[]) ?? [];
-        console.log('[interlink] scene.splats() returned', splats.length, 'splats');
         if (splats.length === 0) {
             const error = 'no splats loaded yet — wait for the editor to finish loading the splat before publishing';
-            console.error('[interlink]', error);
             notifyParent({ type: 'interlink:publish-error', payload: { error } });
             return;
         }
@@ -180,41 +209,59 @@ const registerInterlinkIntegration = (events: Events) => {
         const writer = new CaptureWriter();
         try {
             events.fire('progressStart', 'Publishing…');
-            console.log('[interlink] calling scene.write htmlViewer', { experienceSettings });
             await events.invoke('scene.write', 'htmlViewer', {
                 filename: 'viewer.html',
                 splatIdx: 'all',
                 serializeSettings: {},
                 viewerExportSettings: { type: 'html', experienceSettings },
             }, writer as unknown as FileSystemWritableFileStream);
-            console.log('[interlink] scene.write returned — captured', writer.bytesWritten, 'bytes in', writer.chunks.length, 'chunks');
             const blob = writer.toBlob('text/html');
             if (blob.size === 0) {
-                throw new Error('viewer export produced 0 bytes — writer.chunks=' + writer.chunks.length);
+                throw new Error('viewer export produced 0 bytes');
             }
             const enriched = config.beacon ? await injectBeacon(blob, config.beacon, config.splatId) : blob;
-            console.log('[interlink] uploading', enriched.size, 'bytes to', config.publishUrl);
-            const result = await postUpload(config.sidecarOrigin, 'publish', config.publishUrl, enriched, 'viewer.html');
-            console.log('[interlink] publish ok', result);
+            await postUpload(config.sidecarOrigin, 'publish', config.publishUrl, enriched, 'viewer.html');
             notifyParent({ type: 'interlink:published', payload: { splat: config.splatId, bytes: enriched.size } });
-            alert('Interlink: published ' + enriched.size + ' bytes');
         } catch (err) {
             console.error('[interlink] publish failed', err);
             notifyParent({ type: 'interlink:publish-error', payload: { error: String(err) } });
-            alert('Interlink publish failed: ' + (err instanceof Error ? err.message : String(err)));
         } finally {
             events.fire('progressEnd');
         }
     };
 
-    window.addEventListener('message', (event: MessageEvent<ParentMessage>) => {
-        if (!event.data || typeof event.data !== 'object') return;
-        console.log('[interlink] received postMessage', event.data, 'from', event.origin);
-        if (event.data.type === 'interlink:save') void doSave();
-        if (event.data.type === 'interlink:publish') void doPublish();
-    });
+    // Upload a local file as the splat's source. POSTs the raw file to the
+    // same /internal/save endpoint Save uses — the body is a multipart form
+    // with the original bytes (no re-serialization), so .sog/.splat/.lcc
+    // sources are preserved on disk.
+    const doImport = async () => {
+        if (!config.saveUrl) {
+            notifyParent({ type: 'interlink:import-error', payload: { reason: 'no save url' } });
+            return;
+        }
+        const file = await pickSourceFile();
+        if (!file) return;
+        try {
+            events.fire('progressStart', 'Importing…');
+            await postUpload(config.sidecarOrigin, 'save', config.saveUrl, file, file.name);
+            notifyParent({ type: 'interlink:imported', payload: { splat: config.splatId, bytes: file.size, filename: file.name } });
+            // Reload so Laravel re-redirects with a fresh ?load= URL pointing
+            // at the newly stored source.
+            window.location.reload();
+        } catch (err) {
+            console.error('[interlink] import failed', err);
+            notifyParent({ type: 'interlink:import-error', payload: { error: String(err) } });
+        } finally {
+            events.fire('progressEnd');
+        }
+    };
 
-    console.log('[interlink] integration ready', { splat: config.splatId, hasSaveUrl: !!config.saveUrl, hasPublishUrl: !!config.publishUrl });
+    // Overwrite the native handlers. Must run after doc/file-handler/ui
+    // registrations (see main.ts for the call site).
+    events.functions.set('doc.save', doSave);
+    events.functions.set('show.publishSettingsDialog', doPublish);
+    events.functions.set('scene.import', doImport);
+
     notifyParent({ type: 'interlink:ready', payload: { splat: config.splatId } });
 };
 

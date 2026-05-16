@@ -147,18 +147,26 @@ class Menu extends Container {
 
         const openRecentMenuPanel = new MenuPanel([]);
 
-        const fileMenuPanel = new MenuPanel([{
+        // Interlink integration mounts the editor under /supersplat/editor/
+        // and drives save / publish / import through Laravel-signed URLs.
+        // In that mode, hide the items that don't apply (local-file New/Open
+        // /Save As/Export) and leave just Save, Import, Publish.
+        const interlinkActive = new URLSearchParams(window.location.search).has('splat');
+
+        const newItem: MenuItem = {
             text: localize('menu.file.new'),
             icon: createSvg(sceneNew),
             isEnabled: () => !events.invoke('scene.empty'),
             onSelect: () => events.invoke('doc.new')
-        }, {
+        };
+        const openItem: MenuItem = {
             text: localize('menu.file.open'),
             icon: createSvg(sceneOpen),
             onSelect: async () => {
                 await events.invoke('doc.open');
             }
-        }, {
+        };
+        const openRecentItem: MenuItem = {
             text: localize('menu.file.open-recent'),
             icon: createSvg(sceneOpen),
             subMenu: openRecentMenuPanel,
@@ -173,36 +181,54 @@ class Menu extends Container {
                     return false;
                 }
             }
-        }, {
-            // separator
-        }, {
+        };
+        const saveItem: MenuItem = {
             text: localize('menu.file.save'),
             icon: createSvg(sceneSave),
-            isEnabled: () => events.invoke('doc.name'),
+            isEnabled: () => interlinkActive || events.invoke('doc.name'),
             onSelect: async () => await events.invoke('doc.save')
-        }, {
+        };
+        const saveAsItem: MenuItem = {
             text: localize('menu.file.save-as', { ellipsis: true }),
             icon: createSvg(sceneSave),
             isEnabled: () => !events.invoke('scene.empty'),
             onSelect: async () => await events.invoke('doc.saveAs')
-        }, {
-            // separator
-        }, {
+        };
+        const importItem: MenuItem = {
             text: localize('menu.file.import', { ellipsis: true }),
             icon: createSvg(sceneImport),
             onSelect: async () => {
                 await events.invoke('scene.import');
             }
-        }, {
+        };
+        const exportItem: MenuItem = {
             text: localize('menu.file.export'),
             icon: createSvg(sceneExport),
             subMenu: exportMenuPanel
-        }, {
+        };
+        const publishItem: MenuItem = {
             text: localize('menu.file.publish', { ellipsis: true }),
             icon: createSvg(scenePublish),
-            isEnabled: () => !events.invoke('scene.empty'),
+            isEnabled: () => interlinkActive || !events.invoke('scene.empty'),
             onSelect: async () => await events.invoke('show.publishSettingsDialog')
-        }]);
+        };
+
+        const fileItems: MenuItem[] = interlinkActive
+            ? [saveItem, {}, importItem, publishItem]
+            : [
+                newItem,
+                openItem,
+                openRecentItem,
+                {},
+                saveItem,
+                saveAsItem,
+                {},
+                importItem,
+                exportItem,
+                publishItem
+            ];
+
+        const fileMenuPanel = new MenuPanel(fileItems);
 
         const selectionMenuPanel = new MenuPanel([{
             text: localize('menu.select.all'),

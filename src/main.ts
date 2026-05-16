@@ -102,7 +102,10 @@ const main = async () => {
     registerPlySequenceEvents(events);
     registerPublishEvents(events);
     registerIframeApi(events);
-    registerInterlinkIntegration(events);
+    // registerInterlinkIntegration runs later (after doc/file-handler events
+    // register), so it can overwrite the native doc.save / scene.import /
+    // show.publishSettingsDialog handlers to route through the Interlink
+    // upload pipeline.
 
     // initialize shortcuts
     const shortcutManager = new ShortcutManager(events);
@@ -247,6 +250,11 @@ const main = async () => {
     registerDocEvents(scene, events);
     registerRenderEvents(scene, events);
     initFileHandler(scene, events, editorUI.appContainer.dom);
+
+    // Overwrite doc.save / scene.import / show.publishSettingsDialog with
+    // Interlink-aware implementations. Must run after the native handlers
+    // are registered (above) since events.function() throws on re-register.
+    registerInterlinkIntegration(events);
 
     // load async models
     scene.start();
